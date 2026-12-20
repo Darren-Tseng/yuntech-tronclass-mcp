@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
 export interface Config {
@@ -11,7 +11,7 @@ export interface Config {
   userAgent: string;
 }
 
-const DEFAULT_UA =
+export const DEFAULT_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
 
 /** 容许从 DevTools 直接复制整行 "Cookie: ..." 或带 BOM/换行的档案。 */
@@ -77,4 +77,12 @@ export function saveCookie(config: Config, cookieHeader: string): void {
   if (!config.cookieFile) return;
   mkdirSync(dirname(config.cookieFile), { recursive: true });
   writeFileSync(config.cookieFile, `${cookieHeader}\n`, { encoding: "utf8", mode: 0o600 });
+  // writeFileSync 的 mode 只在新建文件时生效；POSIX 上对既有文件补一次 chmod。
+  if (process.platform !== "win32") {
+    try {
+      chmodSync(config.cookieFile, 0o600);
+    } catch {
+      /* 权限收紧失败不阻断请求；用户可自行 chmod 600 */
+    }
+  }
 }

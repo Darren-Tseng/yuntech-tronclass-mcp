@@ -5,3 +5,7 @@ cookie.txt
 *.cookie
 downloads/
 *.log
+.browser-profile/
+browser-profile/
+.DS_Store
+Thumbs.db

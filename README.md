@@ -1,63 +1,105 @@
 # 雲科 TronClass MCP（yuntech-tronclass-mcp）
 
 以**唯讀**方式存取國立雲林科技大學 TronClass／eclass（<https://eclass.yuntech.edu.tw/>）的本機 stdio MCP server。
-透過注入瀏覽器登入後的 `session` cookie 取得資料，不儲存學校帳密、不處理驗證碼、不對平台做任何寫入。
+透過瀏覽器登入後的 `session` cookie 取得資料；**不儲存學校帳密、不處理驗證碼、不對平台做任何寫入**。
 
-> **Phase 1（本版本）**：19 個唯讀工具，全部標記 `readOnlyHint: true`、`destructiveHint: false`。
-> **Phase 2（未實作、需另行授權）**：作業草稿／繳交等寫入工具，不在本版本範圍。
+> **Phase 1（目前版本 0.1.0）**：19 個唯讀工具，全部標記 `readOnlyHint: true`、`destructiveHint: false`。
+> **Phase 2（未實作）**：作業草稿／繳交等寫入工具，不在本版本範圍。
 
 > ⚠️ Cookie 等同密碼：請勿提交、分享、同步或貼到聊天室。詳細風險見下方[隱私與限制](#隱私與限制)。
+> 本專案與國立雲林科技大學及 TronClass 原廠無關，非官方 API、無 SLA；依 [MIT License](LICENSE) 提供。
 
 ## 目錄
 
 - [需求與安裝](#需求與安裝)
 - [取得 cookie](#取得-cookie)
+- [驗證與快速開始](#驗證與快速開始)
 - [設定項目](#設定項目)
-- [DSH MCP 設定](#dsh-mcp-設定)
+- [MCP 設定](#mcp-設定)
 - [工具表](#工具表)
 - [下載行為與安全機制](#下載行為與安全機制)
 - [離線驗證](#離線驗證)
 - [隱私與限制](#隱私與限制)
 - [專案結構](#專案結構)
+- [授權](#授權)
 
 ## 需求與安裝
 
-- Node.js **22 或更新**（`fetch`、`Headers.getSetCookie()`、`AbortSignal.timeout()`）
-- Windows／macOS／Linux 皆可；以下範例以 Windows 路徑為主。
+- Node.js **22 或更新**（`fetch`、`Headers.getSetCookie()`、`AbortSignal.timeout()`、內建 `WebSocket`）
+- `npm run login` 需要系統已安裝 **Google Chrome／Microsoft Edge／Brave**（直接使用系統瀏覽器，不會下載額外瀏覽器）；Windows／macOS／Linux 皆可
+- 以下用 `<專案路徑>` 代表你 clone 下來的資料夾，例如 `C:/Users/you/yuntech-tronclass-mcp`
 
 ```powershell
-cd E:\MyProject\yuntech-tronclass-mcp
-npm install
+git clone <本 repo 的 URL> <專案路徑>
+cd <專案路徑>
+npm ci
 npm run build
+Copy-Item .env.example .env    # macOS/Linux: cp .env.example .env
 ```
 
-建置產物在 `dist/`；MCP client 執行的是 `dist/index.js`，修改 `src/` 後請重新 `npm run build`。
-也可以 `copy .env.example .env` 後修改設定，server 啟動時會以 `dotenv` 讀取專案根目錄的 `.env`。
+`.env` 預設把 cookie 檔指向 `./cookie.txt`；修改 `src/` 後請重新 `npm run build`。`dist/` 不進版控，全新 clone 需先建置（`npm test`、`npm run smoke`、`npm run login` 會自動先 build）。
 
 ## 取得 cookie
 
+### 推薦：`npm run login`（一鍵登入）
+
+```powershell
+npm run login
+```
+
+1. 腳本會開啟**系統 Chrome／Edge** 到 <https://eclass.yuntech.edu.tw/login>。
+2. 在瀏覽器完成登入：帳號密碼、雲科單一入口 SSO、或 TronClass App 掃碼皆可。腳本不會讀取、儲存或傳送你的帳密。
+3. 偵測到有效 session 後，自動把 eclass 的 cookie 寫入 cookie 檔（POSIX 權限 600），並以 `/api/my-semesters`、`/api/profile` 驗證；成功時顯示姓名／學號與學期數，然後關閉由腳本開啟的瀏覽器。
+4. 預設等待 300 秒，可用 `--timeout 秒數` 調整；`npm run login -- --help` 可看所有選項。
+
+- 登入狀態使用 `~/.yuntech-tronclass-mcp/browser-profile`（Chrome 設定檔）。**該目錄包含登入狀態，請勿分享**；刪除該目錄可清除。可用 `--profile <目錄>` 或 `YUNTECH_BROWSER_PROFILE_DIR` 更改。
+- 找不到瀏覽器時可用 `--browser <執行檔路徑>` 或 `YUNTECH_BROWSER_PATH` 指定；Linux 可用 `google-chrome`／`chromium`／`microsoft-edge`。
+- 腳本只會取用 `eclass.yuntech.edu.tw` 的 cookie（不會把 `identity.yuntech.edu.tw` 的 SSO cookie 寫進 cookie 檔）。
+- 沒有桌面環境（SSH／容器）或無法使用瀏覽器自動化時，請改用手動方式，或設定 `TRONCLASS_SESSION_COOKIE`。
+
+### 手動：從瀏覽器複製 cookie
+
 1. 用瀏覽器登入 <https://eclass.yuntech.edu.tw/>。
-2. 按 F12 開啟 DevTools → **Network**。
-3. 在頁面點任何一個會呼叫 `/api/*` 的操作（例如重新整理課程頁）。
-4. 選一個 `/api/...` 請求 → **Request Headers** → 複製整段 `Cookie` 的值（或直接複製包含 `Cookie: ` 前綴的整行，程式會自動去掉前綴；只貼 session cookie 的 `V2-...` 值也可以，程式會自動補上 `session=`）。
-5. 貼到專案根目錄的 `cookie.txt`，存成 UTF-8 純文字即可。內容應包含 `session=V2-...`，例如：
+2. 按 F12 → **Console**（需在 eclass 分頁）執行 `copy(document.cookie)`，可直接把整串 cookie 複製到剪貼簿；或到 **Network** → 任一 `/api/*` 請求 → **Request Headers** → 複製整段 `Cookie` 的值（包含 `Cookie: ` 前綴，或只複製 `session=V2-...` 裸值都可以，程式會自動正規化）。
+   - 若 `document.cookie` 中沒有 `session=`（平台可能改成 HttpOnly），請改用 Network 方式。
+3. 貼到專案根目錄的 `cookie.txt`（UTF-8 純文字），內容例如：
 
    ```text
    session=V2-xxxxxxxxxxxxxxxx; other_cookie=value
    ```
 
-   - `cookie.txt` 已列在 `.gitignore`，**不要**提交或備份到公開位置。
-   - 在 POSIX 系統可用 `chmod 600 cookie.txt` 限制權限；Windows 請確保只有自己的帳號可讀取。
-   - 每次成功回應的 `Set-Cookie`／`X-SESSION-ID` 會合併後自動寫回 cookie 檔（欄位輪替）；若 response 是 401／403／登入頁，**不會**把清除用的 cookie 寫回。
-   - session 失效時（實測本平台未帶 cookie 或無效 session 的 `/api/*` 回 **401**；其他版本／情境也可能回 **403** 或 **302 導向 CAS／SSO 登入頁**，三種都會判定為失效），重新登入後再複製一次 cookie 覆蓋即可。失效回應附帶的匿名／清除用 `Set-Cookie` 不會寫回 cookie 檔。
+   - `cookie.txt` 已列在 `.gitignore`，**不要**提交或備份到公開位置。POSIX 可 `chmod 600 cookie.txt`；Windows 請確保只有自己的帳號可讀取。
+   - 每次成功回應的 `Set-Cookie`／`X-SESSION-ID` 會合併後自動寫回 cookie 檔（session 輪替）；若 response 是 401／403／登入頁，**不會**把清除用的 cookie 寫回。
+   - session 失效時（未帶 cookie 或無效 session 的 `/api/*` 實測回 401；其他版本／情境也可能回 403 或 302 導向 CAS／SSO 登入頁，三種都會判定為失效），重新登入並執行 `npm run login` 或再次手動覆蓋 `cookie.txt` 即可。
+   - 在 POSIX 系統，每次寫回既有 cookie 檔時會嘗試把權限收緊為 `0600`。
+
+### 為什麼不直接存帳密自動登入？
+
+- 學校入口是 Keycloak CAS／自訂 SSO 登入頁（含驗證碼流程）與 TronClass App QR 掃碼；CAS REST 端點未啟用（`POST /auth/realms/yuntech/protocol/cas/login` 實測回 405）。
+- 儲存學校密碼或處理驗證碼會把風險與維護成本大幅提高；現行作法是讓使用者在自己信任的瀏覽器完成登入，程式只取得有時效的 session cookie，且每次成功請求都會輪替。
+- 因此「最方便又安全」的方式是 `npm run login`；session 過期時重跑一次即可。
+
+## 驗證與快速開始
+
+```powershell
+npm run login    # 取得／更新 cookie 並驗證登入（需系統瀏覽器）
+npm test         # 離線測試（會先自動 build）
+npm run smoke    # 離線冒煙：19 個工具、全部唯讀
+npm run probe    # 真實端點唯讀探測（需要有效 cookie；下載寫入 downloads/live-probe/）
+```
+
+- 只想確認 session 是否有效：在 MCP client 呼叫 `check_auth`（有效回 `{valid:true, semesterCount}`，失效回 `{valid:false, reason}`）；或執行 `npm run probe`，第一個工具就是 `check_auth`。
+- 登入成功後，MCP client 可依序呼叫 `whoami` → `list_semesters` → `list_courses` → `list_todos`，取得帳號底下的課程、待辦與教材。
+- `npm run probe` 只透過 MCP stdio 呼叫工具，輸出狀態、耗時與欄位結構（不含 cookie 與個資值）；`check_auth` 無效時立即中止。
+- cookie 檔位置：伺服器讀取 `TRONCLASS_COOKIE_FILE`（`.env` 預設 `./cookie.txt`）；`npm run login` 未設定該變數時寫入專案根目錄的 `cookie.txt`。
 
 ## 設定項目
 
-可透過環境變數或 `.env` 設定：
+可透過環境變數或 `.env` 設定（既有環境變數優先於 `.env`）：
 
 | 變數 | 預設值 | 說明 |
 |---|---|---|
-| `TRONCLASS_COOKIE_FILE` | 未設定 | cookie 檔路徑；建議設為 `./cookie.txt` 的絕對路徑 |
+| `TRONCLASS_COOKIE_FILE` | 未設定（`.env.example` 設 `./cookie.txt`） | cookie 檔路徑；建議設為 `./cookie.txt` 的絕對路徑 |
 | `TRONCLASS_SESSION_COOKIE` | 未設定 | 直接提供 cookie 字串（不建議；優先使用檔案） |
 | `TRONCLASS_BASE_URL` | `https://eclass.yuntech.edu.tw` | 平台 base URL（測試用可指向 mock server） |
 | `TRONCLASS_DOWNLOAD_DIR` | `./downloads` | 教材下載儲存目錄 |
@@ -65,15 +107,24 @@ npm run build
 | `TRONCLASS_TIMEOUT_MS` | `30000` | 單次 HTTP 請求逾時（毫秒） |
 | `TRONCLASS_USER_AGENT` | 內建 Chrome UA | 可選：覆寫 User-Agent |
 
+`npm run login` 專用（也可用命令列選項）：
+
+| 變數／選項 | 預設值 | 說明 |
+|---|---|---|
+| `YUNTECH_BROWSER_PATH`／`--browser` | 自動尋找 | 指定 Chrome／Edge／Brave 執行檔 |
+| `YUNTECH_BROWSER_PROFILE_DIR`／`--profile` | `~/.yuntech-tronclass-mcp/browser-profile` | 登入助手使用的瀏覽器設定檔目錄（含登入狀態，勿分享） |
+| `YUNTECH_LOGIN_TIMEOUT_MS`／`--timeout` | `300000`（300 秒） | 等待登入完成的逾時 |
+| `YUNTECH_BROWSER_HEADLESS`／`--headless` | 未設定 | 無視窗模式，**僅供測試**；需要手動輸入或掃碼時請勿使用 |
+
 載入優先序：若設定 `TRONCLASS_COOKIE_FILE` 且檔案存在且非空，使用檔案內容；否則使用 `TRONCLASS_SESSION_COOKIE`；兩者皆無或找不到 `session=` 會啟動失敗並在 stderr 印出原因。
 
-## DSH MCP 設定
+## MCP 設定
 
-先在專案目錄執行 `npm run build`，再把下列設定加入 DSH（DeepSeek Harness）。工具會以 `mcp__yuntech__<tool>` 形式出現（例如 `mcp__yuntech__check_auth`）。
+先執行 `npm run login`（或手動放好 `cookie.txt`）並確認 `dist/index.js` 已建置存在。工具會以 `mcp__yuntech__<tool>` 形式出現（例如 `mcp__yuntech__check_auth`）。
 
 ### DSH 原生插件設定（YAML overlay）
 
-DSH 原生 MCP server 設定是 Cordis patch YAML，不是 JSON。把以下 `insert` 合併進目前 profile 的 `cordis.patch.yml`（例如 `%USERPROFILE%\.dsh\profiles\desktop\cordis.patch.yml`；**不要覆蓋**既有內容），或存成獨立檔案以 `dsh web --patch <檔案>` 載入：
+DSH 原生 MCP server 設定是 Cordis patch YAML，不是 JSON。把以下 `insert` 合併進目前 profile 的 `cordis.patch.yml`（例如 `%USERPROFILE%\.dsh\profiles\desktop\cordis.patch.yml`；**不要覆蓋**既有內容），或存成獨立檔案以 `dsh web --patch <檔案>` 載入。把 `<專案路徑>` 換成實際絕對路徑（Windows 建議用 `/`，例如 `C:/Users/you/yuntech-tronclass-mcp`）：
 
 ```yaml
 - insert:
@@ -84,17 +135,17 @@ DSH 原生 MCP server 設定是 Cordis patch YAML，不是 JSON。把以下 `ins
         transport: stdio
         command: node
         args:
-          - E:/MyProject/yuntech-tronclass-mcp/dist/index.js
-        cwd: E:/MyProject/yuntech-tronclass-mcp
+          - <專案路徑>/dist/index.js
+        cwd: <專案路徑>
         env:
-          TRONCLASS_COOKIE_FILE: E:/MyProject/yuntech-tronclass-mcp/cookie.txt
-          TRONCLASS_DOWNLOAD_DIR: E:/MyProject/yuntech-tronclass-mcp/downloads
+          TRONCLASS_COOKIE_FILE: <專案路徑>/cookie.txt
+          TRONCLASS_DOWNLOAD_DIR: <專案路徑>/downloads
         failOnStartupError: false
 ```
 
 - `command: node` 需要 PATH 找得到 Node 22+；找不到時改成 `node.exe` 的絕對路徑。
 - `env` 只需要 `TRONCLASS_COOKIE_FILE`（以及想覆寫的選項）；不要把 cookie 字串本身寫進設定檔。
-- `cwd` 設為專案根目錄，讓 `.env` 與相對路徑（若使用）行為一致。
+- `cwd` 設為專案根目錄，讓 `.env`（由 `dotenv` 從工作目錄讀取）與相對路徑行為一致；若 `.env` 已設定，`env` 可省略對應項目。
 - 若初始連線失敗，`failOnStartupError: false` 可避免整個 DSH 啟動失敗；錯誤會出現在 DSH log。
 
 ### JSON 設定（DSH 連接器匯入／通用 MCP 客戶端）
@@ -106,11 +157,11 @@ DSH 原生 MCP server 設定是 Cordis patch YAML，不是 JSON。把以下 `ins
   "mcpServers": {
     "yuntech": {
       "command": "node",
-      "args": ["E:/MyProject/yuntech-tronclass-mcp/dist/index.js"],
-      "cwd": "E:/MyProject/yuntech-tronclass-mcp",
+      "args": ["<專案路徑>/dist/index.js"],
+      "cwd": "<專案路徑>",
       "env": {
-        "TRONCLASS_COOKIE_FILE": "E:/MyProject/yuntech-tronclass-mcp/cookie.txt",
-        "TRONCLASS_DOWNLOAD_DIR": "E:/MyProject/yuntech-tronclass-mcp/downloads"
+        "TRONCLASS_COOKIE_FILE": "<專案路徑>/cookie.txt",
+        "TRONCLASS_DOWNLOAD_DIR": "<專案路徑>/downloads"
       }
     }
   }
@@ -118,8 +169,9 @@ DSH 原生 MCP server 設定是 Cordis patch YAML，不是 JSON。把以下 `ins
 ```
 
 - 請確認 `dist/index.js` 已建置存在。
-- JSON 字串中的反斜線需轉義（上例使用 `/` 避免轉義問題）；路徑請改成你機器上的實際位置。
-- stdio 模式下 server **只會把 log 寫到 stderr**，stdout 保留給 MCP 協定。
+- JSON 字串中的反斜線需轉義（上例使用 `/` 避免轉義問題）；`<專案路徑>` 請改成你機器上的實際位置。
+- 若客戶端不支援 `cwd`，`env` 內的絕對路徑仍可運作（只是不會載入專案根目錄的 `.env`）。
+- stdio 模式下 server **只會把 log 寫到 stderr**（`dotenv` 也已關閉 stdout 日誌），stdout 保留給 MCP 協定。
 
 ## 工具表
 
@@ -147,8 +199,9 @@ DSH 原生 MCP server 設定是 Cordis patch YAML，不是 JSON。把以下 `ins
 | 18 | `list_school_bulletins` | 全校／機構公告 | `page?`（預設 1）, `pageSize?`（預設 20，上限 100） | `GET /api/org-bulletin/bulletins?page=&page_size=&conditions={}` |
 | 19 | `list_notifications` | 平台通知／提醒 | — | `GET /api/alert/messages` |
 
-- 工具失敗時回傳 `isError: true` 與可讀錯誤訊息；session 失效的訊息會提示重新登入並更新 cookie 檔。
+- 工具失敗時回傳 `isError: true` 與可讀錯誤訊息；session 失效的訊息會提示重新登入並執行 `npm run login`（或手動更新 cookie 檔）。
 - `destDir` 可指定任意本機目錄（請只填你可信任的位置）；未指定時使用 `TRONCLASS_DOWNLOAD_DIR`。
+- `download_material` 的 `fileUrl` 只接受 `http:`／`https:`，**沒有限制主機**；請只傳入從 TronClass 取得的 URL。
 
 ## 下載行為與安全機制
 
@@ -157,6 +210,7 @@ DSH 原生 MCP server 設定是 Cordis patch YAML，不是 JSON。把以下 `ins
 - 手動跟隨重導，最多 6 次；重導目標為登入頁（YuntechSSO／CAS／SSO）時視為 session 失效。
 - 檔名取自 `Content-Disposition`（支援 `filename*` UTF-8）或 URL 末段，去除路徑分隔與控制字元；遇到同名檔自動命名為 `name (2).ext`，**不覆寫**既有檔案。
 - 下載內容只寫入本機，不會回傳到平台，也不呼叫任何寫入 API。
+- 課程公告／教材內容與下載的檔案屬外部不可信輸入；模型可能受 prompt injection 影響而呼叫工具。`download_material` 可抓任意 `http(s)` URL 並寫入任意可寫的 `destDir`，這是已知的強化方向，請只連接可信任的 MCP client 並留意工具呼叫。
 
 ## 離線驗證
 
@@ -165,31 +219,27 @@ DSH 原生 MCP server 設定是 Cordis patch YAML，不是 JSON。把以下 `ins
 ```powershell
 npm run check     # TypeScript 型別檢查
 npm run build     # 編譯到 dist/
-npm test          # 11 個離線測試：client（輪替、401/403/登入頁、限流、下載安全）＋ in-memory MCP 工具整合
-npm run smoke     # 以假 cookie 啟動 stdio server，確認 tools/list 有 19 個工具且全部唯讀
+npm test          # 15 個離線測試（會先自動 build）
+npm run smoke     # 以假 cookie 啟動 stdio server，確認 tools/list 有 19 個工具且全部唯讀（會先自動 build）
 ```
 
-- `scripts/client.test.mjs` 以本機 `127.0.0.1` mock server 測試 `src/client.ts` 的行為。
-- `scripts/tools.test.mjs` 以 `InMemoryTransport` 連接 `registerTools` 與 MCP client，測試工具參數、回應與錯誤處理。
-- `scripts/smoke.mjs` 直接 spawn `dist/index.js`，跑 MCP initialize → tools/list，並檢查所有工具名稱、`inputSchema` 與 `readOnlyHint`／`destructiveHint`。
-- 2026-12-19 已以真實 cookie 完成全部 19 個工具的真實端點實測（21 次 tool call、0 錯誤，含翻頁與 PDF 下載）；詳細欄位與結果記錄在 [`PLAN.md`](PLAN.md) 第 9 節。
-
-準備好有效 `cookie.txt` 後可執行真實端點唯讀探測：
-
-```powershell
-npm run probe     # 依序呼叫 19 個工具，輸出狀態、耗時與回傳欄位結構；下載寫入 downloads/live-probe/
-```
-
-- `scripts/live-probe.mjs` 只透過 MCP stdio 呼叫工具，不直接連網；輸出不含 cookie 與個資欄位值（只印結構），`check_auth` 無效時立即中止。
-- 探測會依實際回傳自動挑選 `courseId`／`activityId`／`uploadId` 繼續測試後續工具；找不到時標記 `[SKIP]`。
+- `scripts/client.test.mjs`（6 個）：以本機 `127.0.0.1` mock server 測試 `src/client.ts` 的 cookie 正規化、輪替、401／403／登入頁、限流、下載安全與不覆寫。
+- `scripts/tools.test.mjs`（5 個）：以 `InMemoryTransport` 連接 `registerTools` 與 MCP client，測試工具參數、回應、404 fallback 與錯誤處理。
+- `scripts/login.test.mjs`（4 個）：測試登入助手的 cookie 篩選、參數解析、瀏覽器尋找與設定正規化。
+- `scripts/smoke.mjs`：直接 spawn `dist/index.js`，跑 MCP initialize → tools/list，並檢查所有工具名稱、`inputSchema` 與 `readOnlyHint`／`destructiveHint`。
+- CI（`.github/workflows/ci.yml`）：GitHub Actions 於 Ubuntu／Windows／macOS × Node 22／24 執行 `check`、`test`、`smoke`、`npm audit --omit=dev --audit-level=high`。
+- 2026-12-19 已以真實 cookie 完成全部 19 個工具的真實端點唯讀實測（21 次 tool call、0 錯誤，含翻頁與 PDF 下載）；詳細結果（已去識別化）記錄在 [`PLAN.md`](PLAN.md) 的驗證紀錄。
+- 2026-12-20 新增 `npm run login`：以本機 mock 登入頁＋headless Chrome 完成端到端測試（cookie 擷取、session 驗證、輪替後寫檔、關閉瀏覽器），並對真實登入頁做無帳密逾時測試（會正常逾時退出、不寫入 cookie）；尚未以真實帳密完整跑過此助手。
 
 ## 隱私與限制
 
 - **非官方 API**：TronClass 平台沒有公開 API 合約，改版可能導致端點或欄位失效；沒有 SLA。
 - **Cookie 即憑證**：`cookie.txt` 內容足以冒用你的登入狀態。請保持在個人電腦、勿提交版控、勿分享、勿貼進對話或雲端同步；懷疑外洩時請登出 eclass 使 session 失效並重新登入。
+- **登入助手**：`npm run login` 只在使用者自己的瀏覽器中完成登入，不讀取或儲存帳密；但它會建立 `~/.yuntech-tronclass-mcp/browser-profile` 瀏覽器設定檔（含登入狀態），請視同憑證、勿分享。腳本只把 `eclass.yuntech.edu.tw` 的 cookie 寫入 cookie 檔。
+- **session 過期**：本工具不會在背景自動重新登入；session 失效時重跑 `npm run login`（或手動更新 cookie）即可。
 - **僅供個人學習**：教材與公告版權屬課程教師／學校；下載檔案僅供自己學習，勿散布或公開分享。
 - **不碰越權資料**：只呼叫課程、作業、教材、公告、通知等個人可見端點；不存取全班成績、點名座標或他人資料。
-- **Phase 1 不寫入**：不繳交作業、不點名、不考試作答、不寄信、不修改任何平台狀態。Phase 2 寫入工具尚未實作，需使用者另行明確授權。
+- **Phase 1 不寫入**：不繳交作業、不點名、不考試作答、不寄信、不修改任何平台狀態。Phase 2 寫入工具尚未實作。
 - **模型可見性**：工具回傳的課程、公告、教材名稱等內容會進入 MCP client／模型上下文；分享 session 或 log 前請留意。
 - **限流與禮貌**：預設 30 rpm、序列化請求；請勿自行大幅調高 `TRONCLASS_RPM`，以免造成平台負擔或被封鎖。
 - 本專案與國立雲林科技大學及 TronClass 原廠無關。
@@ -199,20 +249,28 @@ npm run probe     # 依序呼叫 19 個工具，輸出狀態、耗時與回傳�
 ```text
 yuntech-tronclass-mcp/
 ├─ src/
-│  ├─ index.ts      # MCP stdio 入口（log 一律 console.error）
+│  ├─ index.ts      # MCP stdio 入口（log 一律 console.error；dotenv 靜音）
 │  ├─ config.ts     # env／cookie 檔載入、cookie 正規化與寫回
 │  ├─ client.ts     # fetch、序列化限流、session 輪替、過期判定、安全下載
 │  ├─ tools.ts      # 19 個唯讀工具註冊
 │  └─ format.ts     # MCP 文字結果格式化
 ├─ scripts/
+│  ├─ login.mjs         # npm run login：系統瀏覽器登入 → 擷取 session cookie → 驗證寫檔
+│  ├─ login.test.mjs    # 登入助手純函式單元測試
 │  ├─ smoke.mjs         # stdio MCP 離線冒煙
 │  ├─ live-probe.mjs    # 真實端點唯讀探測（需有效 cookie.txt）
 │  ├─ client.test.mjs   # client／config mock 行為測試
 │  └─ tools.test.mjs    # in-memory MCP 工具整合測試
-├─ dist/            # tsc 建置輸出（已 gitignore）
+├─ .github/workflows/ci.yml
+├─ LICENSE
+├─ SECURITY.md
+├─ PLAN.md          # 設計決策、認證方式調研與（去識別化）驗證紀錄
 ├─ cookie.txt       # 你的 session cookie（已 gitignore，勿提交）
 ├─ downloads/       # 下載教材（已 gitignore）
 ├─ .env.example
-├─ PLAN.md          # 調研結論、Phase 2 邊界與驗證紀錄
 └─ README.md
 ```
+
+## 授權
+
+[MIT License](LICENSE)。本專案與國立雲林科技大學及 TronClass 原廠無關；TronClass 名稱與相關標誌屬其權利人所有。使用本工具存取平台時請遵守學校規定與平台條款；教材與公告版權屬原權利人。

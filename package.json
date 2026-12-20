@@ -2,17 +2,31 @@
   "name": "yuntech-tronclass-mcp",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "description": "Read-only MCP server for YunTech eclass (TronClass) via session cookie injection",
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "tronclass",
+    "yuntech",
+    "eclass",
+    "claude"
+  ],
   "main": "dist/index.js",
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "start": "node dist/index.js",
     "dev": "tsx src/index.ts",
     "check": "tsc --noEmit",
-    "test": "node --test scripts/client.test.mjs scripts/tools.test.mjs",
+    "pretest": "npm run build",
+    "test": "node --test scripts/client.test.mjs scripts/tools.test.mjs scripts/login.test.mjs",
+    "presmoke": "npm run build",
     "smoke": "node scripts/smoke.mjs",
-    "probe": "node scripts/live-probe.mjs"
+    "preprobe": "npm run build",
+    "probe": "node scripts/live-probe.mjs",
+    "prelogin": "npm run build",
+    "login": "node scripts/login.mjs"
   },
   "engines": {
     "node": ">=22"
@@ -20,7 +34,7 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",
     "dotenv": "^17.2.3",
-    "zod": "^3.25.76"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",

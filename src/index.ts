@@ -1,9 +1,13 @@
-import "dotenv/config";
+import dotenv from "dotenv";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { loadConfig } from "./config.js";
 import { TronClassClient } from "./client.js";
 import { registerTools } from "./tools.js";
+
+// dotenv v17 预设会把「injected env」写到 stdout，会污染 MCP stdio 协定；
+// 必须关闭日志（quiet），所有输出只走 stderr。
+dotenv.config({ quiet: true });
 
 async function main(): Promise<void> {
   let config;

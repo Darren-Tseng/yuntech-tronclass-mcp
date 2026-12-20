@@ -110,7 +110,7 @@ export class TronClassClient {
           : "";
       throw new SessionExpiredError(
         `Session 已失效或被导向登入页${hint}。` +
-          `请重新登入 ${this.config.baseUrl}，更新 cookie 档案后重试。` +
+          `请重新登入 ${this.config.baseUrl} 后执行 "npm run login" 自动更新 cookie 档（或手动更新 cookie 档）再重试。` +
           `（请求：${path}，状态 ${res.status}）`,
       );
     }
@@ -208,7 +208,7 @@ export class TronClassClient {
     if (!res.ok) {
       if (sameOriginResponse && (res.status === 401 || res.status === 403)) {
         throw new SessionExpiredError(
-          `下载失败（状态 ${res.status}）；session 可能已失效或无权下载，请重新登入并更新 cookie 后重试。`,
+          `下载失败（状态 ${res.status}）；session 可能已失效或无权下载，请重新登入后执行 "npm run login" 更新 cookie（或手动更新）再重试。`,
         );
       }
       throw new ApiError(`下载失败 ${res.status} ${responseUrl.href}`, res.status, "");
