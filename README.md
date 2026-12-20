@@ -102,7 +102,8 @@ npm run probe    # 真實端點唯讀探測（需要有效 cookie；下載寫入
 | `TRONCLASS_COOKIE_FILE` | 未設定（`.env.example` 設 `./cookie.txt`） | cookie 檔路徑；建議設為 `./cookie.txt` 的絕對路徑 |
 | `TRONCLASS_SESSION_COOKIE` | 未設定 | 直接提供 cookie 字串（不建議；優先使用檔案） |
 | `TRONCLASS_BASE_URL` | `https://eclass.yuntech.edu.tw` | 平台 base URL（測試用可指向 mock server） |
-| `TRONCLASS_DOWNLOAD_DIR` | `./downloads` | 教材下載儲存目錄 |
+| `TRONCLASS_DOWNLOAD_DIR` | `./downloads` | 下載根目錄；`destDir` 只能位於此目錄內（含符號連結檢查） |
+| `TRONCLASS_DOWNLOAD_HOSTS` | 未設定 | 額外允許的下載主機，逗號或空白分隔（例如 `cdn.yuntech.edu.tw,*.yuntech.edu.tw`）；預設已含 `TRONCLASS_BASE_URL` 主機與 `tcmedia.yuntech.edu.tw`，支援 `*.domain`（只匹配子網域，不含 apex 本身） |
 | `TRONCLASS_RPM` | `30` | 每分鐘最多請求數；所有請求序列化並維持最小間隔 `60000/rpm` 毫秒 |
 | `TRONCLASS_TIMEOUT_MS` | `30000` | 單次 HTTP 請求逾時（毫秒） |
 | `TRONCLASS_USER_AGENT` | 內建 Chrome UA | 可選：覆寫 User-Agent |
@@ -193,24 +194,26 @@ DSH 原生 MCP server 設定是 Cordis patch YAML，不是 JSON。把以下 `ins
 | 12 | `list_materials` | 課程活動與教材附件（`activities[].uploads[]`） | `courseId`, `subCourseId?`（預設 0） | `GET /api/courses/{courseId}/activities?sub_course_id=0` |
 | 13 | `get_upload_info` | 上傳檔案 metadata（名稱、大小、是否允許下載） | `uploadId` | `GET /api/uploads/{uploadId}` |
 | 14 | `get_upload_url` | 取得有時效的簽名下載 URL | `uploadId` | `GET /api/uploads/{uploadId}/url` |
-| 15 | `download_upload` | 依 upload id 取得簽名 URL 並下載到本機 | `uploadId`, `destDir?` | 先 `GET /api/uploads/{uploadId}/url`，再下載 `url` |
-| 16 | `download_material` | 依指定 URL 下載教材到本機 | `fileUrl`, `destDir?` | 直接下載 `fileUrl`（相對路徑以 base URL 解析） |
+| 15 | `download_upload` | 依 upload id 取得簽名 URL 並下載到本機下載根目錄內 | `uploadId`, `destDir?` | 先 `GET /api/uploads/{uploadId}/url`，再下載 `url` |
+| 16 | `download_material` | 依指定 URL 下載教材到本機下載根目錄內（主機需在允許清單） | `fileUrl`, `destDir?` | 直接下載 `fileUrl`（相對路徑以 base URL 解析；逐跳檢查重導主機） |
 | 17 | `list_course_bulletins` | 課程公告 | `courseId`, `keyword?` | `GET /api/courses/{courseId}/bulletins?conditions=...` |
 | 18 | `list_school_bulletins` | 全校／機構公告 | `page?`（預設 1）, `pageSize?`（預設 20，上限 100） | `GET /api/org-bulletin/bulletins?page=&page_size=&conditions={}` |
 | 19 | `list_notifications` | 平台通知／提醒 | — | `GET /api/alert/messages` |
 
 - 工具失敗時回傳 `isError: true` 與可讀錯誤訊息；session 失效的訊息會提示重新登入並執行 `npm run login`（或手動更新 cookie 檔）。
-- `destDir` 可指定任意本機目錄（請只填你可信任的位置）；未指定時使用 `TRONCLASS_DOWNLOAD_DIR`。
-- `download_material` 的 `fileUrl` 只接受 `http:`／`https:`，**沒有限制主機**；請只傳入從 TronClass 取得的 URL。
+- `destDir` 可省略（使用 `TRONCLASS_DOWNLOAD_DIR`），或指定**下載根目錄內**的相對子目錄／絕對路徑（相對路徑以根目錄為基準）；`..` 逃逸、根目錄外的絕對路徑、指向外部的符號連結／目錄聯接都會在發出 HTTP 請求前被拒絕。
+- 下載主機需在允許清單：`TRONCLASS_BASE_URL` 主機＋`tcmedia.yuntech.edu.tw`，可用 `TRONCLASS_DOWNLOAD_HOSTS` 擴充（逗號／空白分隔，支援 `*.domain`，只匹配子網域、不匹配 apex）。初始 URL 與每個重導目標都逐跳檢查；其他主機（含 `localhost`、內網、雲端 metadata 位址）一律拒絕且不發送請求。
+- 若平台改用其他媒體主機，下載會回傳「下載主機不在允許清單內」；把該 hostname 加入 `TRONCLASS_DOWNLOAD_HOSTS` 後重試（勿加入可被攻擊者控制的網域）。
 
 ## 下載行為與安全機制
 
-- 只接受 `http:`／`https:` URL；其餘協定（例如 `file:`）直接拒絕。
+- 只接受 `http:`／`https:` URL，且初始 URL 與每個重導目標的 hostname 都須在允許清單（`TRONCLASS_BASE_URL` 主機、`tcmedia.yuntech.edu.tw`、`TRONCLASS_DOWNLOAD_HOSTS` 的擴充）；其餘協定或主機直接拒絕，被拒絕的主機不會收到請求。
 - **Cookie 只送給與 `TRONCLASS_BASE_URL` 同源的位址**（scheme＋host＋port 都要相同）。簽名 URL 若為外部媒體主機或其他協定，不附帶 `Cookie`，也不接受同源降級到 http。
-- 手動跟隨重導，最多 6 次；重導目標為登入頁（YuntechSSO／CAS／SSO）時視為 session 失效。
+- 手動跟隨重導，最多 6 次；每一跳都檢查協定與主機允許清單，重導目標為登入頁（YuntechSSO／CAS／SSO）時視為 session 失效。
+- **下載目錄限制**：`destDir` 必須位於 `TRONCLASS_DOWNLOAD_DIR` 之下；以 `path.relative` 做路徑界線檢查（避免 `downloads-evil` 這類前綴繞過），並解析既有前綴的 `realpath` 以拒絕符號連結／目錄聯接逃逸；驗證在發出請求前完成，目錄在成功取得回應後才建立。
 - 檔名取自 `Content-Disposition`（支援 `filename*` UTF-8）或 URL 末段，去除路徑分隔與控制字元；遇到同名檔自動命名為 `name (2).ext`，**不覆寫**既有檔案。
 - 下載內容只寫入本機，不會回傳到平台，也不呼叫任何寫入 API。
-- 課程公告／教材內容與下載的檔案屬外部不可信輸入；模型可能受 prompt injection 影響而呼叫工具。`download_material` 可抓任意 `http(s)` URL 並寫入任意可寫的 `destDir`，這是已知的強化方向，請只連接可信任的 MCP client 並留意工具呼叫。
+- 課程公告／教材內容與下載的檔案屬外部不可信輸入；模型仍可能受 prompt injection 影響而呼叫工具。上述護欄已限制下載主機與寫入範圍，但允許主機（學校網域）與下載根目錄內仍可能被誘導發請求／寫檔；主機 allowlist 只比對 hostname、不解析 IP（勿把可被控制 DNS 的網域加入 `TRONCLASS_DOWNLOAD_HOSTS`）。請只連接可信任的 MCP client 並留意工具呼叫。
 
 ## 離線驗證
 
@@ -219,12 +222,12 @@ DSH 原生 MCP server 設定是 Cordis patch YAML，不是 JSON。把以下 `ins
 ```powershell
 npm run check     # TypeScript 型別檢查
 npm run build     # 編譯到 dist/
-npm test          # 15 個離線測試（會先自動 build）
+npm test          # 19 個離線測試（會先自動 build）
 npm run smoke     # 以假 cookie 啟動 stdio server，確認 tools/list 有 19 個工具且全部唯讀（會先自動 build）
 ```
 
-- `scripts/client.test.mjs`（6 個）：以本機 `127.0.0.1` mock server 測試 `src/client.ts` 的 cookie 正規化、輪替、401／403／登入頁、限流、下載安全與不覆寫。
-- `scripts/tools.test.mjs`（5 個）：以 `InMemoryTransport` 連接 `registerTools` 與 MCP client，測試工具參數、回應、404 fallback 與錯誤處理。
+- `scripts/client.test.mjs`（9 個）：以本機 `127.0.0.1` mock server 測試 `src/client.ts` 的 cookie 正規化、輪替、401／403／登入頁、限流、下載安全與不覆寫，以及下載主機 allowlist／重導逐跳檢查與 `destDir` 範圍／symlink 防護。
+- `scripts/tools.test.mjs`（6 個）：以 `InMemoryTransport` 連接 `registerTools` 與 MCP client，測試工具參數、回應、404 fallback、錯誤處理與下載護欄的錯誤訊息。
 - `scripts/login.test.mjs`（4 個）：測試登入助手的 cookie 篩選、參數解析、瀏覽器尋找與設定正規化。
 - `scripts/smoke.mjs`：直接 spawn `dist/index.js`，跑 MCP initialize → tools/list，並檢查所有工具名稱、`inputSchema` 與 `readOnlyHint`／`destructiveHint`。
 - CI（`.github/workflows/ci.yml`）：GitHub Actions 於 Ubuntu／Windows／macOS × Node 22／24 執行 `check`、`test`、`smoke`、`npm audit --omit=dev --audit-level=high`。

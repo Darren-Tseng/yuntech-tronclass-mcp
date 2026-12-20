@@ -219,10 +219,13 @@ export function registerTools(server: McpServer, client: TronClassClient): void 
 
   server.registerTool("download_upload", {
     title: "下载教材档案",
-    description: "以 upload id 下载档案到本机目录；会自动取得签名 URL 且不会把 cookie 送到外部媒体主机。",
+    description: "以 upload id 下载档案到本机下载根目录（TRONCLASS_DOWNLOAD_DIR）内；会自动取得签名 URL，仅允许清单内主机，也不会把 cookie 送到外部媒体主机。",
     inputSchema: {
       uploadId: z.number().int().positive(),
-      destDir: z.string().optional().describe("可选：自定义本机储存目录"),
+      destDir: z
+        .string()
+        .optional()
+        .describe("可选：下载根目录（TRONCLASS_DOWNLOAD_DIR）下的相对子目录，或位于其中的绝对路径；不可指向根目录之外"),
     },
     annotations: READ_ONLY,
   }, async ({ uploadId, destDir }) =>
@@ -235,10 +238,17 @@ export function registerTools(server: McpServer, client: TronClassClient): void 
 
   server.registerTool("download_material", {
     title: "依 URL 下载教材",
-    description: "把指定档案 URL 下载到本机目录；不会在平台写入资料。",
+    description:
+      "把指定档案 URL 下载到本机下载根目录（TRONCLASS_DOWNLOAD_DIR）内；仅允许 http(s) 且主机在允许清单内（base URL 主机、tcmedia.yuntech.edu.tw，可用 TRONCLASS_DOWNLOAD_HOSTS 扩充，重导也逐跳检查）；不会在平台写入资料。",
     inputSchema: {
-      fileUrl: z.string().min(1).describe("相对或绝对 URL，取自 list_materials / get_upload_url"),
-      destDir: z.string().optional().describe("可选：自定义本机储存目录"),
+      fileUrl: z
+        .string()
+        .min(1)
+        .describe("相对或绝对 URL，取自 list_materials / get_upload_url；主机必须在允许清单内"),
+      destDir: z
+        .string()
+        .optional()
+        .describe("可选：下载根目录（TRONCLASS_DOWNLOAD_DIR）下的相对子目录，或位于其中的绝对路径；不可指向根目录之外"),
     },
     annotations: READ_ONLY,
   }, async ({ fileUrl, destDir }) =>

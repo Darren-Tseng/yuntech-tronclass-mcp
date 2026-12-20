@@ -188,3 +188,29 @@ test("list_materials passes sub_course_id and tool failures set isError", async 
     await pair.server.close();
   }
 });
+
+test("download_material rejects disallowed hosts and destDir outside the download root", async () => {
+  const pair = await connectPair("session=V2-valid");
+  try {
+    const hostResult = await pair.mcp.callTool({
+      name: "download_material",
+      arguments: { fileUrl: "https://evil.example/file.pdf" },
+    });
+    assert.equal(hostResult.isError, true);
+    assert.match(hostResult.content[0].text, /不在允许清单/);
+    assert.match(hostResult.content[0].text, /TRONCLASS_DOWNLOAD_HOSTS/);
+
+    const before = pair.requests.length;
+    const dirResult = await pair.mcp.callTool({
+      name: "download_material",
+      arguments: { fileUrl: "/api/my-semesters", destDir: "../escape" },
+    });
+    assert.equal(dirResult.isError, true);
+    assert.match(dirResult.content[0].text, /下载根目录/);
+    assert.match(dirResult.content[0].text, /TRONCLASS_DOWNLOAD_DIR/);
+    assert.equal(pair.requests.length, before, "destDir validation must happen before fetching");
+  } finally {
+    await pair.httpServer.stop();
+    await pair.server.close();
+  }
+});

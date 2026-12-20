@@ -1,11 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { ApiError, SessionExpiredError, TronClassClient } from "../dist/client.js";
-import { loadConfig, normalizeCookieHeader } from "../dist/config.js";
+import { buildDownloadHosts, isDownloadHostAllowed, loadConfig, normalizeCookieHeader } from "../dist/config.js";
 
 function startServer(handler) {
   return new Promise((resolvePromise) => {
@@ -75,6 +75,58 @@ test("loadConfig reads, normalizes and validates the cookie file", () => {
       else process.env[key] = previous[key];
     }
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("loadConfig builds the download allowlist from base host, default media host and TRONCLASS_DOWNLOAD_HOSTS", () => {
+  const keys = [
+    "TRONCLASS_BASE_URL",
+    "TRONCLASS_COOKIE_FILE",
+    "TRONCLASS_SESSION_COOKIE",
+    "TRONCLASS_DOWNLOAD_DIR",
+    "TRONCLASS_DOWNLOAD_HOSTS",
+  ];
+  const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  try {
+    delete process.env.TRONCLASS_COOKIE_FILE;
+    delete process.env.TRONCLASS_DOWNLOAD_DIR;
+    delete process.env.TRONCLASS_DOWNLOAD_HOSTS;
+    process.env.TRONCLASS_SESSION_COOKIE = "session=V2-test-initial";
+    process.env.TRONCLASS_BASE_URL = "https://eclass.yuntech.edu.tw/";
+    const defaults = loadConfig();
+    assert.equal(defaults.downloadDir, resolve("downloads"));
+    assert.deepEqual(defaults.downloadHosts, ["eclass.yuntech.edu.tw", "tcmedia.yuntech.edu.tw"]);
+
+    process.env.TRONCLASS_BASE_URL = "https://custom.example/";
+    assert.deepEqual(loadConfig().downloadHosts, ["custom.example", "tcmedia.yuntech.edu.tw"]);
+
+    process.env.TRONCLASS_BASE_URL = "https://eclass.yuntech.edu.tw/";
+    process.env.TRONCLASS_DOWNLOAD_HOSTS = "cdn.example.test, *.yuntech.edu.tw";
+    const extended = loadConfig();
+    assert.deepEqual(extended.downloadHosts, [
+      "eclass.yuntech.edu.tw",
+      "tcmedia.yuntech.edu.tw",
+      "cdn.example.test",
+      "*.yuntech.edu.tw",
+    ]);
+    assert.equal(isDownloadHostAllowed("cdn.example.test", extended.downloadHosts), true);
+    assert.equal(isDownloadHostAllowed("media.yuntech.edu.tw", extended.downloadHosts), true);
+    assert.equal(isDownloadHostAllowed("yuntech.edu.tw", extended.downloadHosts), false);
+    assert.equal(isDownloadHostAllowed("evil-yuntech.edu.tw", extended.downloadHosts), false);
+    assert.equal(isDownloadHostAllowed("cdn.example.test.evil.example", extended.downloadHosts), false);
+    assert.equal(isDownloadHostAllowed("localhost", extended.downloadHosts), false);
+
+    process.env.TRONCLASS_DOWNLOAD_HOSTS = "https://evil.example";
+    assert.throws(() => loadConfig(), /TRONCLASS_DOWNLOAD_HOSTS.*无效项目/);
+    process.env.TRONCLASS_DOWNLOAD_HOSTS = "*.yuntech.edu.tw:443";
+    assert.throws(() => loadConfig(), /TRONCLASS_DOWNLOAD_HOSTS/);
+    process.env.TRONCLASS_DOWNLOAD_HOSTS = "*";
+    assert.throws(() => loadConfig(), /TRONCLASS_DOWNLOAD_HOSTS/);
+  } finally {
+    for (const key of keys) {
+      if (previous[key] === undefined) delete process.env[key];
+      else process.env[key] = previous[key];
+    }
   }
 });
 
@@ -290,5 +342,156 @@ test("download keeps cookies same-origin, never sends them to external hosts, an
     await main.stop();
     await media.stop();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("download host allowlist checks every redirect, allows configured patterns, and never fetches blocked hosts", async () => {
+  const dir = tmpDir();
+  const downloadDir = join(dir, "downloads");
+  const hits = [];
+  const main = await startServer((req, res) => {
+    const path = new URL(req.url, "http://x").pathname;
+    hits.push({ path, cookie: req.headers.cookie });
+    if (path === "/file/redirect-media") {
+      res.writeHead(302, { location: "https://tcmedia.yuntech.edu.tw/media/file.txt" });
+      res.end();
+    } else if (path === "/file/redirect-cdn") {
+      res.writeHead(302, { location: "https://cdn.example.test/cdn/file.txt" });
+      res.end();
+    } else if (path === "/file/redirect-evil") {
+      res.writeHead(302, { location: "https://evil.example/payload" });
+      res.end();
+    } else if (path === "/file/redirect-meta") {
+      res.writeHead(302, { location: "http://169.254.169.254/latest/meta-data/" });
+      res.end();
+    } else if (path === "/file/redirect-apex") {
+      res.writeHead(302, { location: "https://example.test/apex" });
+      res.end();
+    } else {
+      res.writeHead(404);
+      res.end();
+    }
+  });
+  const realFetch = globalThis.fetch;
+  const remoteFetches = [];
+  globalThis.fetch = async (input, init) => {
+    const href = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const target = new URL(href);
+    const headers = init?.headers ?? {};
+    remoteFetches.push({ host: target.hostname, href, cookie: headers.Cookie ?? headers.cookie });
+    if (target.hostname === "tcmedia.yuntech.edu.tw" || target.hostname === "cdn.example.test") {
+      const name = target.hostname === "tcmedia.yuntech.edu.tw" ? "media.txt" : "cdn.txt";
+      return new Response("REMOTE:" + target.hostname, {
+        status: 200,
+        headers: { "content-type": "text/plain", "content-disposition": 'attachment; filename="' + name + '"' },
+      });
+    }
+    return realFetch(input, init);
+  };
+  try {
+    const downloadHosts = buildDownloadHosts(main.url, "*.example.test");
+    const client = new TronClassClient(makeConfig(main.url, { downloadDir, downloadHosts }));
+
+    const media = await client.download("/file/redirect-media");
+    assert.equal(media.filename, "media.txt");
+    assert.equal(media.path, join(downloadDir, "media.txt"));
+    assert.equal(readFileSync(media.path, "utf8"), "REMOTE:tcmedia.yuntech.edu.tw");
+
+    const cdn = await client.download("/file/redirect-cdn");
+    assert.equal(cdn.filename, "cdn.txt");
+    assert.equal(cdn.path, join(downloadDir, "cdn.txt"));
+    assert.equal(readFileSync(cdn.path, "utf8"), "REMOTE:cdn.example.test");
+
+    const remoteHops = remoteFetches.filter((entry) => entry.host !== "127.0.0.1");
+    assert.deepEqual(remoteHops.map((entry) => entry.host), ["tcmedia.yuntech.edu.tw", "cdn.example.test"]);
+    for (const hop of remoteHops) {
+      assert.equal(hop.cookie, undefined, "cross-origin media host must not receive the session cookie");
+    }
+    assert.ok(hits.every((hit) => (hit.cookie ?? "").includes("session=V2-test-initial")));
+
+    const before = remoteFetches.filter((entry) => entry.host !== "127.0.0.1").length;
+    await assert.rejects(client.download("/file/redirect-evil"), /不在允许清单/);
+    await assert.rejects(client.download("/file/redirect-meta"), /不在允许清单/);
+    await assert.rejects(client.download("/file/redirect-apex"), /不在允许清单/);
+    await assert.rejects(client.download("https://evil.example/direct"), /不在允许清单/);
+    await assert.rejects(client.download("http://169.254.169.254/latest/meta-data/"), /不在允许清单/);
+    const after = remoteFetches.filter((entry) => entry.host !== "127.0.0.1").length;
+    assert.equal(after, before, "blocked hosts must not be fetched");
+    for (const blocked of ["evil.example", "169.254.169.254", "example.test"]) {
+      assert.ok(remoteFetches.every((entry) => entry.host !== blocked), blocked + " must not be fetched");
+    }
+  } finally {
+    globalThis.fetch = realFetch;
+    await main.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("download destDir is confined to TRONCLASS_DOWNLOAD_DIR, including symlink escapes", async () => {
+  const base = tmpDir();
+  const downloadDir = join(base, "downloads");
+  const outside = join(base, "outside");
+  let hits = 0;
+  const srv = await startServer((req, res) => {
+    hits += 1;
+    res.writeHead(200, {
+      "content-type": "text/plain",
+      "content-disposition": 'attachment; filename="plain.txt"',
+    });
+    res.end("HELLO");
+  });
+  let linkPath;
+  try {
+    const client = new TronClassClient(makeConfig(srv.url, { downloadDir }));
+
+    const rootFile = await client.download("/file/direct");
+    assert.equal(rootFile.path, join(downloadDir, "plain.txt"));
+    assert.equal(readFileSync(rootFile.path, "utf8"), "HELLO");
+
+    const relativeFile = await client.download("/file/direct", "sub");
+    assert.equal(relativeFile.path, join(downloadDir, "sub", "plain.txt"));
+    assert.equal(readFileSync(relativeFile.path, "utf8"), "HELLO");
+
+    const absoluteInside = await client.download("/file/direct", join(downloadDir, "abs"));
+    assert.equal(absoluteInside.path, join(downloadDir, "abs", "plain.txt"));
+
+    const hitsAfterValid = hits;
+    await assert.rejects(client.download("/file/direct", "../escape"), /下载根目录/);
+    await assert.rejects(client.download("/file/direct", "sub/../../escape"), /下载根目录/);
+    await assert.rejects(client.download("/file/direct", outside), /下载根目录/);
+    await assert.rejects(client.download("/file/direct", downloadDir + "-sibling"), /下载根目录/);
+    assert.equal(hits, hitsAfterValid, "invalid destDir must fail before any HTTP request");
+    assert.equal(existsSync(join(base, "escape")), false);
+    assert.equal(existsSync(outside), false);
+    assert.equal(existsSync(downloadDir + "-sibling"), false);
+
+    mkdirSync(downloadDir, { recursive: true });
+    mkdirSync(outside, { recursive: true });
+    linkPath = join(downloadDir, "link-outside");
+    let linked = false;
+    try {
+      symlinkSync(outside, linkPath, process.platform === "win32" ? "junction" : "dir");
+      linked = true;
+    } catch {
+      /* 無權限建立連結的環境略過 symlink 子測試 */
+    }
+    if (linked) {
+      const hitsBeforeLink = hits;
+      await assert.rejects(client.download("/file/direct", "link-outside"), /下载根目录/);
+      await assert.rejects(client.download("/file/direct", join("link-outside", "nested")), /下载根目录/);
+      assert.equal(hits, hitsBeforeLink, "symlink escape must fail before any HTTP request");
+      assert.equal(existsSync(join(outside, "plain.txt")), false);
+      assert.equal(existsSync(join(outside, "nested")), false);
+    }
+  } finally {
+    if (linkPath) {
+      try {
+        rmSync(linkPath, { recursive: false, force: true });
+      } catch {
+        /* ignore link cleanup errors */
+      }
+    }
+    await srv.stop();
+    rmSync(base, { recursive: true, force: true });
   }
 });

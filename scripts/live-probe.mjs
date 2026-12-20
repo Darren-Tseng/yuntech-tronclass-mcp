@@ -1,10 +1,10 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /**
- * 真實端點唯讀探測：透過 MCP stdio 呼叫 19 個工具（下載寫入 downloads/live-probe）。
+ * 真實端點唯讀探測：透過 MCP stdio 呼叫 19 個工具（下載寫入 <TRONCLASS_DOWNLOAD_DIR>/live-probe）。
  * 需要先 npm run build，並準備好 cookie.txt（或 TRONCLASS_SESSION_COOKIE）。
  * 輸出只含工具狀態、耗時與欄位結構（不輸出 cookie、不輸出個資值）。
  */
@@ -180,7 +180,7 @@ async function callTool(name, args = {}, { printShape = true } = {}) {
       typeof outcome.data.bytes === "number" &&
       typeof outcome.data.path === "string"
     ) {
-      const inside = outcome.data.path.startsWith(resolve(root, "downloads", "live-probe"));
+      const inside = basename(dirname(outcome.data.path)) === "live-probe";
       console.log(`  download: bytes=${outcome.data.bytes}, contentType=${outcome.data.contentType}, insideProbeDir=${inside}`);
     }
     results.push({ name, ok: true, data: outcome.data });
@@ -288,7 +288,8 @@ async function main() {
       console.log(`-- chosen uploadId=${uploadId} (courseId=${uploadCourse.courseId})`);
       await callTool("get_upload_info", { uploadId });
       const uploadUrl = await callTool("get_upload_url", { uploadId });
-      const destDir = resolve(root, "downloads", "live-probe");
+      // 相對下載根目錄（TRONCLASS_DOWNLOAD_DIR，預設 ./downloads）的子目錄，符合下載範圍限制。
+      const destDir = "live-probe";
       await callTool("download_upload", { uploadId, destDir });
       const url = uploadUrl.data && typeof uploadUrl.data.url === "string" ? uploadUrl.data.url : undefined;
       if (url) {

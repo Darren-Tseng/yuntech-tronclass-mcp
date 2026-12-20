@@ -1,7 +1,7 @@
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { basename, resolve } from "node:path";
+import { existsSync, lstatSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import type { Config } from "./config.js";
-import { saveCookie } from "./config.js";
+import { buildDownloadHosts, isDownloadHostAllowed, saveCookie } from "./config.js";
 
 export class SessionExpiredError extends Error {
   constructor(message: string) {
@@ -28,13 +28,68 @@ const LOCATION_LOGIN_HINT = /YuntechSSO|kc-form-login|cas\/login|\/login(?:[/?#]
 const BODY_LOGIN_HINT = /YuntechSSO|kc-form-login|cas\/login|animationsignin|請先登入/i;
 const MAX_REDIRECTS = 6;
 
+function isPathInside(root: string, target: string): boolean {
+  const rel = relative(root, target);
+  return rel === "" || (!isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${sep}`));
+}
+
+/**
+ * Resolve symlinks/junctions for the existing prefix of a possibly-not-yet-created path.
+ * Throws for dangling symlinks or unresolvable roots (fail closed) rather than trusting the lexical path.
+ */
+function realPathForDownload(path: string): string {
+  let current = resolve(path);
+  const missing: string[] = [];
+  for (;;) {
+    try {
+      lstatSync(current);
+      break;
+    } catch {
+      const parent = dirname(current);
+      if (parent === current) break;
+      missing.unshift(basename(current));
+      current = parent;
+    }
+  }
+  return resolve(realpathSync.native(current), ...missing);
+}
+
+function resolveDownloadDirectory(root: string, destDir?: string): string {
+  const target = resolve(root, destDir ?? "");
+  if (!isPathInside(root, target)) {
+    throw new Error(
+      `destDir 必须位于下载根目录（TRONCLASS_DOWNLOAD_DIR）之内：${destDir}；根目录：${root}`,
+    );
+  }
+  let realRoot: string;
+  try {
+    realRoot = realPathForDownload(root);
+  } catch {
+    throw new Error(`下载根目录（TRONCLASS_DOWNLOAD_DIR）无法解析：${root}`);
+  }
+  let realTarget: string;
+  try {
+    realTarget = realPathForDownload(target);
+  } catch {
+    throw new Error(`destDir 无效或包含无法解析的符号链接（必须位于下载根目录内）：${destDir}`);
+  }
+  if (!isPathInside(realRoot, realTarget)) {
+    throw new Error(
+      `destDir 不可通过符号链接／目录联接指向下载根目录（TRONCLASS_DOWNLOAD_DIR）之外：${destDir}；根目录：${root}`,
+    );
+  }
+  return target;
+}
+
 export class TronClassClient {
   private cookieHeader: string;
+  private readonly downloadHosts: readonly string[];
   private queue: Promise<unknown> = Promise.resolve();
   private lastRequestAt = 0;
 
   constructor(private readonly config: Config) {
     this.cookieHeader = config.cookieHeader;
+    this.downloadHosts = config.downloadHosts ?? buildDownloadHosts(config.baseUrl);
   }
 
   get baseUrl(): string {
@@ -151,6 +206,14 @@ export class TronClassClient {
     }
   }
 
+  private assertDownloadHost(target: URL): void {
+    if (!isDownloadHostAllowed(target.hostname, this.downloadHosts)) {
+      throw new Error(
+        `下载主机不在允许清单内：${target.hostname}。请只下载 TronClass 教材；若平台改用其他媒体主机，请将其加入 TRONCLASS_DOWNLOAD_HOSTS。`,
+      );
+    }
+  }
+
   /** 下载附件到本机；不改变平台上的任何资料。 */
   async download(fileUrl: string, destDir?: string): Promise<DownloadResult> {
     const base = new URL(this.config.baseUrl);
@@ -163,6 +226,8 @@ export class TronClassClient {
     if (current.protocol !== "http:" && current.protocol !== "https:") {
       throw new Error(`只允许下载 http(s) URL，已拒绝：${current.protocol}`);
     }
+    this.assertDownloadHost(current);
+    const dir = resolveDownloadDirectory(this.config.downloadDir, destDir);
     let res!: Response;
     let responseUrl = current;
     for (let hop = 0; ; hop++) {
@@ -198,6 +263,7 @@ export class TronClassClient {
         if (LOCATION_LOGIN_HINT.test(next.href)) {
           throw new SessionExpiredError("下载被导向登入页，请更新 cookie。");
         }
+        this.assertDownloadHost(next);
         current = next;
         continue;
       }
@@ -238,7 +304,6 @@ export class TronClassClient {
     filename = filename.replace(/[<>:"\\/|?*\x00-\x1f]/g, "_").trim().slice(0, 180);
     if (!filename || filename === "." || filename === "..") filename = "download";
 
-    const dir = resolve(destDir ?? this.config.downloadDir);
     mkdirSync(dir, { recursive: true });
     let path = resolve(dir, filename);
     let n = 2;

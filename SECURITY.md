@@ -23,7 +23,8 @@
 ## 信任邊界與已知風險
 
 - 這是本機 stdio MCP server，沒有監聽網路埠；能叫用工具的是你設定的 MCP client 與其模型。
-- 工具回傳的課程、公告、教材內容，以及下載的檔案，都是**外部不可信輸入**。若課程公告含 prompt injection，模型可能被誘導呼叫工具（例如用 `download_material` 抓任意 `http(s)` URL、寫入任意 `destDir`）。請只連接可信任的 MCP client，並在授予自動工具執行權限時留意。
-- `download_material` 目前只檢查 `http:`／`https:` 協定，不限制主機，也不限制 `destDir` 必須在 `TRONCLASS_DOWNLOAD_DIR` 之下；請只傳入從 `list_materials`／`get_upload_url` 取得的 URL 與可信任目錄。這是已知的強化方向（host allowlist／目錄限制）。
+- 工具回傳的課程、公告、教材內容，以及下載的檔案，都是**外部不可信輸入**。若課程公告含 prompt injection，模型可能被誘導呼叫工具（例如用 `download_material` 下載允許主機上的 URL，或在允許目錄內寫檔）。請只連接可信任的 MCP client，並在授予自動工具執行權限時留意。
+- 下載護欄：`download_material`／`download_upload` 只接受 `http:`／`https:`，且初始 URL 與每個重導目標的 hostname 都須在允許清單（`TRONCLASS_BASE_URL` 主機、`tcmedia.yuntech.edu.tw`，可用 `TRONCLASS_DOWNLOAD_HOSTS` 擴充並支援 `*.domain`）；被拒絕的主機不會收到請求。`destDir` 必須位於 `TRONCLASS_DOWNLOAD_DIR` 內，以 `path.relative` 檢查邊界（避免前綴繞過），並解析既有前綴的 `realpath` 防止符號連結／目錄聯接逃逸；驗證在請求前完成。
+- 剩餘下載風險：主機 allowlist 只比對 hostname，不做 DNS／IP 解析檢查；若把可被攻擊者控制 DNS 的網域加入 `TRONCLASS_DOWNLOAD_HOSTS`，可能有 DNS rebinding 風險，請勿加入非學校／非官方主機。允許主機與下載根目錄內仍可能因 prompt injection 被誘導發請求或寫檔（同名檔不覆寫但會自動改名新增）。大型檔案目前整檔讀入記憶體，請避免下載過大檔案。
 - 下載會把 cookie 限制在同源（scheme＋host＋port）；外部簽名 URL 不附帶 cookie、不允許協定降級、不覆寫同名檔案。
 - 本專案非官方 API，平台改版可能造成工具失效；沒有 SLA。
