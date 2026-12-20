@@ -30,7 +30,7 @@
 - 以下用 `<專案路徑>` 代表你 clone 下來的資料夾，例如 `C:/Users/you/yuntech-tronclass-mcp`
 
 ```powershell
-git clone <本 repo 的 URL> <專案路徑>
+git clone https://github.com/Darren-Tseng/yuntech-tronclass-mcp.git <專案路徑>
 cd <專案路徑>
 npm ci
 npm run build

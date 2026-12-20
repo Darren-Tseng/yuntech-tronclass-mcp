@@ -5,6 +5,14 @@
   "license": "MIT",
   "type": "module",
   "description": "Read-only MCP server for YunTech eclass (TronClass) via session cookie injection",
+  "homepage": "https://github.com/Darren-Tseng/yuntech-tronclass-mcp#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Darren-Tseng/yuntech-tronclass-mcp.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Darren-Tseng/yuntech-tronclass-mcp/issues"
+  },
   "keywords": [
     "mcp",
     "model-context-protocol",
